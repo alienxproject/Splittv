@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Split Player</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+:root{
+  --bg:#080808;
+  --surface:#131313;
+  --border:#222;
+  --accent:#e8c547;
+  --accent2:#c4a030;
+  --text:#e0e0e0;
+  --dim:#444;
+  --danger:#d94f4f;
+}
+html,body{
+  width:100vw;height:100vh;overflow:hidden;
+  background:var(--bg);color:var(--text);
+  font-family:Arial,Helvetica,sans-serif;
+  font-size:15px;display:flex;flex-direction:column;
+}
+
+/* ── WORKSPACE ── */
+#workspace{
+  flex:1;position:relative;background:#000;
+  display:flex;overflow:hidden;min-height:0;
+  gap:3px;padding:3px;
+}
+#workspace.ly-h  {flex-direction:row;}
+#workspace.ly-v  {flex-direction:column;}
+#workspace.ly-fl {flex-direction:row;}
+#workspace.ly-fr {flex-direction:row;}
+#workspace.ly-th {flex-direction:column;}
+
+#workspace.ly-h  .panel{flex:1;}
+#workspace.ly-v  .panel{flex:1;width:100%;}
+#workspace.ly-fl #p1{flex:7;}
+#workspace.ly-fl #p2{flex:3;}
+#workspace.ly-fr #p1{flex:3;}
+#workspace.ly-fr #p2{flex:7;}
+
+/* Theater: p1 big top, p2 bottom bar */
+#workspace.ly-th #p1{flex:7;}
+#workspace.ly-th #p2{flex:3;}
+#workspace.ly-th #p3,
+#workspace.ly-th #p4{display:none;}
+
+/* Mosaic 2x2 */
+#workspace.ly-mo{
+  flex-direction:row;flex-wrap:wrap;
+}
+#workspace.ly-mo .panel{
+  width:calc(50% - 2px);
+  height:calc(50% - 2px);
+  flex:none;
+}
+
+/* PiP */
+#workspace.ly-pip{display:block;}
+#workspace.ly-pip #p1{
+  position:absolute;inset:0;
+  width:100%;height:100%;
+}
+#workspace.ly-pip #p2{
+  position:absolute;bottom:24px;right:18px;
+  width:360px;height:203px;
+  border:2px solid #555;z-index:90;
+}
+#workspace.ly-pip #p3,
+#workspace.ly-pip #p4{display:none;}
+#workspace.ly-pip #p2 .dh,
+#workspace.ly-pip #p2 .rc{display:flex;}
+#workspace.ly-pip #p2 .rc{display:block;}
+
+/* Solo — only p1 */
+#workspace.ly-solo #p2,
+#workspace.ly-solo #p3,
+#workspace.ly-solo #p4{display:none;}
+#workspace.ly-solo #p1{flex:1;}
+
+/* hide extra panels in non-mosaic layouts */
+#workspace:not(.ly-mo):not(.ly-pip) #p3,
+#workspace:not(.ly-mo):not(.ly-pip) #p4{display:none;}
+#workspace.ly-mo #p3,
+#workspace.ly-mo #p4{display:flex;}
+
+/* ── PANEL ── */
+.panel{
+  background:#000;position:relative;
+  overflow:hidden;border:1px solid var(--border);
+  min-width:0;min-height:0;
+  display:flex;flex-direction:column;
+}
+
+/* zoom wrap */
+.zw{flex:1;overflow:hidden;position:relative;}
+.zi{
+  position:absolute;inset:0;
+  transform-origin:center center;
+}
+.zi iframe,.zi video{
+  position:absolute;inset:0;
+  width:100%;height:100%;
+  border:none;display:block;
+}
+
+/* drag handle */
+.dh{
+  display:none;
+  position:absolute;top:7px;left:50%;
+  transform:translateX(-50%);
+  background:rgba(0,0,0,0.85);
+  border:1px solid #555;
+  padding:5px 16px;border-radius:30px;
+  font-size:11px;color:#aaa;
+  cursor:move;touch-action:none;z-index:200;
+  align-items:center;gap:5px;white-space:nowrap;
+  user-select:none;
+}
+.rc{
+  display:none;
+  position:absolute;bottom:0;right:0;
+  width:22px;height:22px;
+  cursor:se-resize;touch-action:none;z-index:200;
+  background:linear-gradient(135deg,transparent 50%,#888 51%);
+  border-bottom-right-radius:3px;
+}
+
+/* ── PANEL CONTROLS BAR ── */
+.pctrl{
+  position:absolute;bottom:0;left:0;right:0;
+  background:rgba(0,0,0,0.78);
+  display:flex;align-items:center;gap:6px;
+  padding:5px 8px;
+  z-index:150;
+  opacity:0;
+  transition:opacity .2s;
+}
+.panel:hover .pctrl{opacity:1;}
+/* always show on touch */
+.pctrl.touch-show{opacity:1;}
+
+.pbadge{
+  font-size:11px;font-weight:bold;
+  color:var(--accent);min-width:20px;
+}
+
+/* mute btn */
+.mute-btn{
+  background:none;border:1px solid #444;
+  color:var(--text);padding:3px 8px;
+  border-radius:4px;cursor:pointer;
+  font-size:13px;min-height:28px;
+  white-space:nowrap;flex-shrink:0;
+}
+.mute-btn:hover{background:#222;}
+.mute-btn.muted{color:var(--danger);border-color:var(--danger);}
+
+/* volume slider */
+.vol-wrap{
+  flex:1;display:flex;align-items:center;gap:5px;
+  min-width:60px;max-width:160px;
+}
+.vol-icon{font-size:12px;color:#777;flex-shrink:0;}
+input[type=range]{
+  flex:1;height:4px;
+  -webkit-appearance:none;appearance:none;
+  background:#333;border-radius:2px;outline:none;
+  cursor:pointer;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;
+  width:14px;height:14px;
+  border-radius:50%;
+  background:var(--accent);
+  cursor:pointer;
+}
+input[type=range]::-moz-range-thumb{
+  width:14px;height:14px;
+  border-radius:50%;
+  background:var(--accent);
+  border:none;cursor:pointer;
+}
+
+/* zoom HUD */
+.zh{
+  display:none;
+  position:absolute;
+  top:50%; left:8px;
+  transform:translateY(-50%);
+  background:rgba(0,0,0,0.8);
+  border:1px solid #333;border-radius:6px;
+  z-index:160;overflow:hidden;
+  flex-direction:column;
+  opacity:0;
+  transition:opacity 0.3s ease;
+}
+.zh.on{display:flex;}
+.zh.show-zh{opacity:1;}
+.zh button{
+  background:none;border:none;
+  color:var(--text);padding:10px 12px;
+  font-size:16px;cursor:pointer;
+  border-bottom:1px solid #2a2a2a;
+  min-width:40px;min-height:40px;
+}
+.zh button:last-child{border-bottom:none;}
+.zh button:hover{background:#222;color:var(--accent);}
+.zh .zval{
+  padding:10px 4px;font-size:12px;font-weight:bold;
+  color:var(--accent);display:flex;align-items:center;
+  justify-content:center;min-width:40px;
+  border-bottom:1px solid #2a2a2a;
+}
+
+/* loader */
+.ld{
+  display:none;position:absolute;top:50%;left:50%;
+  transform:translate(-50%,-50%);
+  color:var(--accent);font-size:12px;z-index:10;
+  pointer-events:none;
+}
+
+/* iframe shield */
+#shield{
+  display:none;position:fixed;inset:0;
+  z-index:9997;background:transparent;
+}
+
+/* ── FAB (auto-hide) ── */
+#fab{
+  position:fixed;bottom:16px;right:16px;
+  width:52px;height:52px;
+  background:var(--accent);
+  border:none;border-radius:50%;
+  color:#000;font-size:20px;font-weight:bold;
+  cursor:pointer;z-index:9000;
+  display:flex;align-items:center;justify-content:center;
+  opacity:1;
+  transition:opacity .4s ease;
+}
+#fab:hover{background:var(--accent2);}
+#fab.bar-open{background:#1e1e1e;color:var(--accent);border:2px solid var(--accent);}
+#fab.hidden-ui{opacity:0;pointer-events:none;}
+
+/* ── BOTTOM SHEET ── */
+#sheet{
+  position:fixed;left:0;right:0;bottom:0;
+  background:var(--surface);
+  border-top:2px solid var(--border);
+  z-index:8990;padding:12px 14px 20px;
+  display:flex;flex-direction:column;gap:9px;
+  transform:translateY(100%);
+  transition:transform .25s ease;
+  max-height:85vh;overflow-y:auto;
+}
+#sheet.open{transform:translateY(0);}
+.sh-handle{
+  width:36px;height:4px;background:#2e2e2e;
+  border-radius:2px;margin:0 auto 2px;flex-shrink:0;
+}
+
+/* URL rows grid */
+.url-grid{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:7px;
+}
+@media(max-width:600px){.url-grid{grid-template-columns:1fr;}}
+
+.url-item{
+  display:flex;gap:6px;align-items:center;
+}
+.ulabel{
+  color:var(--accent);font-weight:bold;
+  font-size:12px;min-width:22px;flex-shrink:0;
+}
+input[type=text]{
+  flex:1;background:#0d0d0d;
+  border:1px solid var(--border);
+  color:var(--text);padding:9px 11px;
+  border-radius:5px;font-size:13px;outline:none;
+}
+input[type=text]:focus{border-color:var(--accent);}
+.load-one{
+  background:#1a1a1a;border:1px solid var(--border);
+  color:var(--text);padding:9px 12px;
+  border-radius:5px;cursor:pointer;
+  font-size:14px;min-height:40px;white-space:nowrap;
+}
+.load-one:hover{background:#252525;}
+
+/* layout picker */
+.ly-picker{display:flex;gap:6px;flex-wrap:wrap;}
+.ly-btn{
+  display:flex;flex-direction:column;
+  align-items:center;gap:4px;
+  padding:8px 10px;background:#1a1a1a;
+  border:1px solid var(--border);border-radius:6px;
+  cursor:pointer;color:var(--dim);font-size:11px;
+  min-height:auto;transition:border-color .15s;
+}
+.ly-btn:hover{border-color:#444;color:var(--text);}
+.ly-btn.active{border-color:var(--accent);color:var(--accent);background:#1c1900;}
+
+/* layout icons */
+.ly-icon{
+  width:38px;height:24px;border:1px solid currentColor;
+  border-radius:2px;overflow:hidden;display:flex;
+  position:relative;
+}
+.ly-icon span{background:currentColor;opacity:.45;}
+.ic-h .a,.ic-h .b{flex:1;}
+.ic-h .b{border-left:1px solid currentColor;}
+.ic-v{flex-direction:column;}
+.ic-v .a,.ic-v .b{flex:1;}
+.ic-v .b{border-top:1px solid currentColor;}
+.ic-fl .a{flex:7;}.ic-fl .b{flex:3;border-left:1px solid currentColor;}
+.ic-fr .a{flex:3;}.ic-fr .b{flex:7;border-left:1px solid currentColor;}
+.ic-th{flex-direction:column;}
+.ic-th .a{flex:7;}.ic-th .b{flex:3;border-top:1px solid currentColor;}
+.ic-mo{flex-wrap:wrap;}
+.ic-mo span{width:calc(50% - .5px);height:calc(50% - .5px);border-right:1px solid currentColor;border-bottom:1px solid currentColor;}
+.ic-mo span:nth-child(2){border-right:none;}
+.ic-mo span:nth-child(3){border-bottom:none;}
+.ic-mo span:nth-child(4){border-right:none;border-bottom:none;}
+.ic-pip{background:#0a0a0a;position:relative;}
+.ic-pip .a{position:absolute;inset:0;background:rgba(255,255,255,.1);}
+.ic-pip .b{position:absolute;bottom:3px;right:3px;width:14px;height:9px;background:rgba(255,255,255,.4);border-radius:1px;}
+.ic-solo .a{flex:1;}.ic-solo .b{display:none;}
+
+/* action row */
+.act-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+button{
+  background:#1e1e1e;border:1px solid var(--border);
+  color:var(--text);padding:10px 15px;
+  border-radius:5px;cursor:pointer;font-size:13px;
+  white-space:nowrap;min-height:44px;
+}
+button:hover{background:#272727;}
+button.active{background:var(--accent);color:#000;border-color:var(--accent);font-weight:bold;}
+button.go{background:var(--accent);color:#000;font-weight:bold;border-color:var(--accent);padding:10px 22px;font-size:14px;}
+button.go:hover{background:var(--accent2);}
+button.danger{border-color:var(--danger);color:var(--danger);}
+button.danger:hover{background:var(--danger);color:#fff;}
+
+.sline{width:100%;height:1px;background:var(--border);flex-shrink:0;}
+.hint{font-size:11px;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap;}
+kbd{background:#1a1a1a;border:1px solid #333;padding:1px 5px;border-radius:3px;font-size:10px;color:#777;font-family:monospace;}
+
+@media(max-width:700px){
+  #workspace.ly-h,
+  #workspace.ly-fl,
+  #workspace.ly-fr{flex-direction:column;}
+  #workspace.ly-pip #p2{width:210px;height:118px;}
+}
+</style>
+</head>
+<body>
+
+<div id="shield"></div>
+
+<div id="workspace" class="ly-h">
+
+  <div class="panel" id="p1">
+    <div class="zw" id="zw1"><div class="zi" id="zi1"><div id="rt1" style="position:relative;width:100%;height:100%;"></div></div></div>
+    <div class="zh" id="zh1">
+      <button onclick="doZoom('p1','in')">+</button>
+      <div class="zval" id="zv1">100%</div>
+      <button onclick="doZoom('p1','out')">−</button>
+      <button onclick="doZoom('p1','reset')">↺</button>
+    </div>
+    <div class="pctrl" id="pc1">
+      <span class="pbadge">P1</span>
+      <button class="mute-btn" id="mb1" onclick="toggleMute('p1')">🔊</button>
+      <div class="vol-wrap">
+        <span class="vol-icon">◂</span>
+        <input type="range" id="vl1" min="0" max="100" value="100" oninput="setVol('p1',this.value)">
+        <span class="vol-icon">▸</span>
+      </div>
+    </div>
+    <div class="ld" id="ld1">Memuat...</div>
+  </div>
+
+  <div class="panel" id="p2">
+    <div class="dh" id="dh2">✥ DRAG</div>
+    <div class="rc" id="rc2"></div>
+    <div class="zw" id="zw2"><div class="zi" id="zi2"><div id="rt2" style="position:relative;width:100%;height:100%;"></div></div></div>
+    <div class="zh" id="zh2">
+      <button onclick="doZoom('p2','in')">+</button>
+      <div class="zval" id="zv2">100%</div>
+      <button onclick="doZoom('p2','out')">−</button>
+      <button onclick="doZoom('p2','reset')">↺</button>
+    </div>
+    <div class="pctrl" id="pc2">
+      <span class="pbadge">P2</span>
+      <button class="mute-btn muted" id="mb2" onclick="toggleMute('p2')">🔇</button>
+      <div class="vol-wrap">
+        <span class="vol-icon">◂</span>
+        <input type="range" id="vl2" min="0" max="100" value="0" oninput="setVol('p2',this.value)">
+        <span class="vol-icon">▸</span>
+      </div>
+    </div>
+    <div class="ld" id="ld2">Memuat...</div>
+  </div>
+
+  <div class="panel" id="p3" style="display:none;">
+    <div class="zw" id="zw3"><div class="zi" id="zi3"><div id="rt3" style="position:relative;width:100%;height:100%;"></div></div></div>
+    <div class="zh" id="zh3">
+      <button onclick="doZoom('p3','in')">+</button>
+      <div class="zval" id="zv3">100%</div>
+      <button onclick="doZoom('p3','out')">−</button>
+      <button onclick="doZoom('p3','reset')">↺</button>
+    </div>
+    <div class="pctrl" id="pc3">
+      <span class="pbadge">P3</span>
+      <button class="mute-btn muted" id="mb3" onclick="toggleMute('p3')">🔇</button>
+      <div class="vol-wrap">
+        <span class="vol-icon">◂</span>
+        <input type="range" id="vl3" min="0" max="100" value="0" oninput="setVol('p3',this.value)">
+        <span class="vol-icon">▸</span>
+      </div>
+    </div>
+    <div class="ld" id="ld3">Memuat...</div>
+  </div>
+
+  <div class="panel" id="p4" style="display:none;">
+    <div class="zw" id="zw4"><div class="zi" id="zi4"><div id="rt4" style="position:relative;width:100%;height:100%;"></div></div></div>
+    <div class="zh" id="zh4">
+      <button onclick="doZoom('p4','in')">+</button>
+      <div class="zval" id="zv4">100%</div>
+      <button onclick="doZoom('p4','out')">−</button>
+      <button onclick="doZoom('p4','reset')">↺</button>
+    </div>
+    <div class="pctrl" id="pc4">
+      <span class="pbadge">P4</span>
+      <button class="mute-btn muted" id="mb4" onclick="toggleMute('p4')">🔇</button>
+      <div class="vol-wrap">
+        <span class="vol-icon">◂</span>
+        <input type="range" id="vl4" min="0" max="100" value="0" oninput="setVol('p4',this.value)">
+        <span class="vol-icon">▸</span>
+      </div>
+    </div>
+    <div class="ld" id="ld4">Memuat...</div>
+  </div>
+
+</div>
+
+<button id="fab" onclick="toggleSheet()">☰</button>
+
+<div id="sheet">
+  <div class="sh-handle"></div>
+
+  <div class="url-grid">
+    <div class="url-item">
+      <span class="ulabel">P1</span>
+      <input type="text" id="u1" placeholder="URL Stream 1">
+      <button class="load-one" onclick="loadOne('p1')">▶</button>
+    </div>
+    <div class="url-item">
+      <span class="ulabel">P2</span>
+      <input type="text" id="u2" placeholder="URL Stream 2">
+      <button class="load-one" onclick="loadOne('p2')">▶</button>
+    </div>
+    <div class="url-item" id="row3">
+      <span class="ulabel" style="color:#888;">P3</span>
+      <input type="text" id="u3" placeholder="URL Stream 3 (Mosaic)">
+      <button class="load-one" onclick="loadOne('p3')">▶</button>
+    </div>
+    <div class="url-item" id="row4">
+      <span class="ulabel" style="color:#888;">P4</span>
+      <input type="text" id="u4" placeholder="URL Stream 4 (Mosaic)">
+      <button class="load-one" onclick="loadOne('p4')">▶</button>
+    </div>
+  </div>
+
+  <div class="sline"></div>
+
+  <div class="ly-picker">
+    <button class="ly-btn active" data-ly="ly-h" onclick="setLayout('ly-h')">
+      <div class="ly-icon ic-h"><span class="a"></span><span class="b"></span></div>50:50
+    </button>
+    <button class="ly-btn" data-ly="ly-v" onclick="setLayout('ly-v')">
+      <div class="ly-icon ic-v"><span class="a"></span><span class="b"></span></div>Atas-Bawah
+    </button>
+    <button class="ly-btn" data-ly="ly-fl" onclick="setLayout('ly-fl')">
+      <div class="ly-icon ic-fl"><span class="a"></span><span class="b"></span></div>Focus L
+    </button>
+    <button class="ly-btn" data-ly="ly-fr" onclick="setLayout('ly-fr')">
+      <div class="ly-icon ic-fr"><span class="a"></span><span class="b"></span></div>Focus R
+    </button>
+    <button class="ly-btn" data-ly="ly-th" onclick="setLayout('ly-th')">
+      <div class="ly-icon ic-th"><span class="a"></span><span class="b"></span></div>Theater
+    </button>
+    <button class="ly-btn" data-ly="ly-mo" onclick="setLayout('ly-mo')">
+      <div class="ly-icon ic-mo"><span></span><span></span><span></span><span></span></div>Mosaic
+    </button>
+    <button class="ly-btn" data-ly="ly-pip" onclick="setLayout('ly-pip')">
+      <div class="ly-icon ic-pip"><span class="a"></span><span class="b"></span></div>PiP
+    </button>
+    <button class="ly-btn" data-ly="ly-solo" onclick="setLayout('ly-solo')">
+      <div class="ly-icon ic-h"><span class="a"></span></div>Solo
+    </button>
+  </div>
+
+  <div class="sline"></div>
+
+  <div class="act-row">
+    <button class="go" onclick="loadAll()">▶ PLAY SEMUA</button>
+    <button onclick="swapUrls()">⇄ Swap P1↔P2</button>
+    <button class="danger" onclick="clearAll()">✕ Reset</button>
+  </div>
+
+  <div class="hint">
+    <span><kbd>C</kbd> panel</span>
+    <span><kbd>S</kbd> swap</span>
+    <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> zoom P1</span>
+    <span><kbd>4</kbd><kbd>5</kbd><kbd>6</kbd> zoom P2</span>
+  </div>
+</div>
+
+<script>
+const PANELS = ['p1','p2','p3','p4'];
+const ST = {};
+PANELS.forEach(p => { ST[p] = { scale:1, tx:0, ty:0, hls:null, muted: p!=='p1', vol: p==='p1'?1:0 }; });
+
+let sheetOpen = false;
+let fabTimer  = null;
+
+// --- ZOOM HUD AUTO-HIDE ---
+const zhTimers = {};
+function wakeUpZh(pid) {
+  const idx = PANELS.indexOf(pid) + 1;
+  const zh = document.getElementById('zh' + idx);
+  if (zh && zh.classList.contains('on')) {
+    zh.classList.add('show-zh');
+    clearTimeout(zhTimers[pid]);
+    zhTimers[pid] = setTimeout(() => {
+      zh.classList.remove('show-zh');
+    }, 3000);
+  }
+}
+// --------------------------
+
+// ── UPDATE URL STATE ──
+function updateUrlState() {
+  const params = new URLSearchParams();
+  PANELS.forEach((p, i) => {
+    const val = document.getElementById('u' + (i + 1)).value.trim();
+    if (val) params.set('u' + (i + 1), val);
+  });
+  
+  const activeBtn = document.querySelector('.ly-picker .active');
+  const currentLy = activeBtn ? activeBtn.dataset.ly : 'ly-h';
+  params.set('ly', currentLy);
+
+  const newSearch = params.toString();
+  const newUrl = window.location.pathname + (newSearch ? '?' + newSearch : '');
+  window.history.replaceState(null, '', newUrl);
+}
+
+// ── INIT ──
+window.addEventListener('DOMContentLoaded', ()=>{
+  const params = new URLSearchParams(window.location.search);
+  let hasStream = false;
+
+  PANELS.forEach((p,i)=>{
+    const v = params.get('u'+(i+1));
+    if(v) {
+      document.getElementById('u'+(i+1)).value = v;
+      hasStream = true;
+    }
+    initZoomPan(p);
+    
+    // Auto-hide HUD listeners (Mouse move & Touch)
+    const panel = document.getElementById(p);
+    if(panel) {
+      panel.addEventListener('mousemove', () => wakeUpZh(p));
+      panel.addEventListener('touchstart', () => wakeUpZh(p), {passive: true});
+    }
+  });
+  
+  const ly = params.get('ly') || 'ly-h';
+  setLayout(ly);
+  initDragResize('p2','dh2','rc2');
+  bindKeys();
+
+  // auto-hide FAB
+  bindAutoHide();
+
+  // open sheet if no streams, or auto play if there are streams from Bookmark/URL
+  if(!hasStream) {
+    openSheet();
+  } else {
+    scheduleFabHide();
+    loadAll();
+  }
+
+  // touch: tap anywhere on panel shows pctrl briefly
+  PANELS.forEach((p,i)=>{
+    const pc = document.getElementById('pc'+(i+1));
+    const panel = document.getElementById(p);
+    if(!pc||!panel) return;
+    panel.addEventListener('touchstart',()=>{
+      pc.classList.add('touch-show');
+      clearTimeout(pc._t);
+      pc._t = setTimeout(()=> pc.classList.remove('touch-show'), 2500);
+    }, {passive: true});
+  });
+});
+
+// ── AUTO HIDE FAB ──
+function bindAutoHide(){
+  ['mousemove','touchstart','keydown','click'].forEach(ev=>{
+    document.addEventListener(ev, onActivity, {passive:true});
+  });
+}
+function onActivity(){
+  const fab = document.getElementById('fab');
+  fab.classList.remove('hidden-ui');
+  clearTimeout(fabTimer);
+  if(!sheetOpen) scheduleFabHide();
+}
+function scheduleFabHide(){
+  clearTimeout(fabTimer);
+  fabTimer = setTimeout(()=>{
+    if(!sheetOpen) document.getElementById('fab').classList.add('hidden-ui');
+  }, 3000);
+}
+
+// ── SHEET ──
+function toggleSheet(){ sheetOpen ? closeSheet() : openSheet(); }
+function openSheet(){
+  document.getElementById('sheet').classList.add('open');
+  const fab = document.getElementById('fab');
+  fab.classList.add('bar-open');
+  fab.classList.remove('hidden-ui');
+  fab.textContent = '✕';
+  sheetOpen = true;
+  clearTimeout(fabTimer);
+}
+function closeSheet(){
+  document.getElementById('sheet').classList.remove('open');
+  const fab = document.getElementById('fab');
+  fab.classList.remove('bar-open');
+  fab.textContent = '☰';
+  sheetOpen = false;
+  scheduleFabHide();
+}
+
+// ── LAYOUT ──
+function setLayout(ly){
+  const ws = document.getElementById('workspace');
+  ws.className = ly;
+  document.querySelectorAll('[data-ly]').forEach(b=>{
+    b.classList.toggle('active', b.dataset.ly === ly);
+  });
+  // clear pip/float inline style
+  if(ly !== 'ly-pip'){
+    const p2 = document.getElementById('p2');
+    p2.style.cssText = '';
+  }
+  // show/dim P3 P4 URL rows
+  const isMo = ly === 'ly-mo';
+  ['row3','row4'].forEach(id=>{
+    document.getElementById(id).style.opacity = isMo ? '1' : '0.35';
+  });
+
+  updateUrlState();
+}
+
+// ── URL PARSER ──
+function parseUrl(url){
+  url = url.trim();
+  if(!url) return null;
+  const yt = url.match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/|youtube\.com\/shorts\/)([^"&?\/\s]{11})/i);
+  if(yt) return {type:'iframe', src:`https://www.youtube.com/embed/${yt[1]}?autoplay=1&rel=0&controls=1`};
+  if(url.includes('.m3u8')) return {type:'hls', src:url};
+  if(url.match(/\.(mp4|webm|ogg)/i)) return {type:'video', src:url};
+  return {type:'iframe', src:url};
+}
+
+// ── LOAD ──
+function loadAll(){
+  PANELS.forEach((p,i)=>{
+    const url = document.getElementById('u'+(i+1)).value;
+    if(url) render(p, url, p !== 'p1');
+  });
+  updateUrlState();
+  closeSheet();
+}
+function loadOne(pid){
+  const idx = PANELS.indexOf(pid)+1;
+  const url = document.getElementById('u'+idx).value;
+  if(url) render(pid, url, pid !== 'p1');
+  updateUrlState();
+}
+
+function render(pid, url, muteDefault){
+  const idx = PANELS.indexOf(pid)+1;
+  const rt  = document.getElementById('rt'+idx);
+  const ld  = document.getElementById('ld'+idx);
+  const zh  = document.getElementById('zh'+idx);
+  const s   = ST[pid];
+
+  rt.innerHTML = '';
+  ld.style.display = 'block';
+  if(s.hls){ s.hls.destroy(); s.hls=null; }
+  resetZoom(pid);
+
+  const meta = parseUrl(url);
+  if(!meta){ ld.style.display='none'; return; }
+
+  if(meta.type === 'iframe'){
+    const fr = document.createElement('iframe');
+    fr.src = meta.src;
+    fr.allow = 'autoplay; fullscreen; encrypted-media';
+    fr.allowFullscreen = true;
+    fr.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:none;';
+    fr.onload = ()=> ld.style.display='none';
+    rt.appendChild(fr);
+    // iframe: volume control not possible — show note
+    setVolUI(pid, muteDefault ? 0 : 100, true);
+  } else {
+    const vid = document.createElement('video');
+    vid.controls = true; vid.autoplay = true;
+    vid.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;';
+    vid.volume = s.vol;
+    vid.muted  = s.muted;
+    s._vid = vid;
+    rt.appendChild(vid);
+
+    if(meta.type === 'hls' && Hls.isSupported()){
+      const h = new Hls({enableWorker:false});
+      s.hls = h;
+      h.loadSource(meta.src);
+      h.attachMedia(vid);
+      h.on(Hls.Events.MANIFEST_PARSED,()=>{ vid.play(); ld.style.display='none'; });
+    } else {
+      vid.src = meta.src;
+      vid.onloadeddata = ()=> ld.style.display='none';
+    }
+    setVolUI(pid, muteDefault ? 0 : 100, false);
+  }
+  zh.classList.add('on');
+  wakeUpZh(pid);
+}
+
+// ── VOLUME CONTROL ──
+function setVol(pid, val){
+  const s   = ST[pid];
+  const idx = PANELS.indexOf(pid)+1;
+  const pct = parseInt(val) / 100;
+  s.vol = pct;
+
+  if(s._vid){
+    s._vid.volume = pct;
+    s._vid.muted  = pct === 0;
+    s.muted = pct === 0;
+  }
+  // update mute button icon
+  const mb = document.getElementById('mb'+idx);
+  if(mb){
+    mb.textContent = pct === 0 ? '🔇' : pct < 0.5 ? '🔉' : '🔊';
+    mb.classList.toggle('muted', pct === 0);
+  }
+}
+
+function toggleMute(pid){
+  const s   = ST[pid];
+  const idx = PANELS.indexOf(pid)+1;
+  s.muted   = !s.muted;
+  const vl  = document.getElementById('vl'+idx);
+  const mb  = document.getElementById('mb'+idx);
+
+  if(s.muted){
+    s._lastVol = s.vol || 1;
+    s.vol = 0;
+    if(vl) vl.value = 0;
+    if(s._vid){ s._vid.muted=true; s._vid.volume=0; }
+    if(mb){ mb.textContent='🔇'; mb.classList.add('muted'); }
+  } else {
+    s.vol = s._lastVol || 1;
+    if(vl) vl.value = Math.round(s.vol*100);
+    if(s._vid){ s._vid.muted=false; s._vid.volume=s.vol; }
+    if(mb){ mb.textContent=s.vol<0.5?'🔉':'🔊'; mb.classList.remove('muted'); }
+  }
+}
+
+function setVolUI(pid, pct100, isIframe){
+  const idx = PANELS.indexOf(pid)+1;
+  const vl  = document.getElementById('vl'+idx);
+  const mb  = document.getElementById('mb'+idx);
+  const s   = ST[pid];
+  if(vl){ vl.value = pct100; vl.disabled = isIframe; vl.title = isIframe ? 'Volume: gunakan kontrol di dalam player' : ''; }
+  if(mb){ mb.disabled = isIframe; }
+  s.vol   = pct100/100;
+  s.muted = pct100 === 0;
+  if(mb) mb.textContent = pct100===0 ? '🔇' : pct100<50 ? '🔉' : '🔊';
+  if(mb) mb.classList.toggle('muted', pct100===0);
+}
+
+// ── ZOOM ENGINE ──
+function applyZoom(pid){
+  const idx = PANELS.indexOf(pid)+1;
+  const s   = ST[pid];
+  const zi  = document.getElementById('zi'+idx);
+  const zw  = document.getElementById('zw'+idx);
+  if(!zi||!zw) return;
+
+  const cW = zw.offsetWidth;
+  const cH = zw.offsetHeight;
+  const maxTx = (cW * (s.scale-1)) / 2;
+  const maxTy = (cH * (s.scale-1)) / 2;
+
+  s.tx = Math.max(-maxTx, Math.min(maxTx, s.tx));
+  s.ty = Math.max(-maxTy, Math.min(maxTy, s.ty));
+
+  zi.style.transformOrigin = 'center center';
+  zi.style.transform = `translate(${s.tx}px,${s.ty}px) scale(${s.scale})`;
+}
+
+function doZoom(pid, dir){
+  const idx  = PANELS.indexOf(pid)+1;
+  const s    = ST[pid];
+  if(dir==='in')    s.scale = Math.min(s.scale+0.25, 4);
+  if(dir==='out'){  s.scale = Math.max(s.scale-0.25, 1); if(s.scale===1){s.tx=0;s.ty=0;} }
+  if(dir==='reset'){ s.scale=1; s.tx=0; s.ty=0; }
+  applyZoom(pid);
+  document.getElementById('zv'+idx).textContent = Math.round(s.scale*100)+'%';
+  
+  wakeUpZh(pid);
+}
+
+function resetZoom(pid){
+  const s = ST[pid]; s.scale=1; s.tx=0; s.ty=0;
+  applyZoom(pid);
+  const idx = PANELS.indexOf(pid)+1;
+  const zv = document.getElementById('zv'+idx);
+  if(zv) zv.textContent='100%';
+}
+
+function initZoomPan(pid){
+  const idx = PANELS.indexOf(pid)+1;
+  const zw  = document.getElementById('zw'+idx);
+  const s   = ST[pid];
+  if(!zw) return;
+
+  zw.addEventListener('wheel',(e)=>{
+    e.preventDefault();
+    doZoom(pid, e.deltaY<0?'in':'out');
+  },{passive:false});
+
+  let lastPinch=0;
+  zw.addEventListener('touchstart',(e)=>{
+    if(e.touches.length===2)
+      lastPinch=Math.hypot(e.touches[0].clientX-e.touches[1].clientX, e.touches[0].clientY-e.touches[1].clientY);
+  },{passive:true});
+  zw.addEventListener('touchmove',(e)=>{
+    if(e.touches.length===2){
+      e.preventDefault();
+      const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+      if(Math.abs(d-lastPinch)>5){ doZoom(pid,d>lastPinch?'in':'out'); lastPinch=d; }
+    }
+  },{passive:false});
+
+  let panOn=false, psx=0,psy=0,ptx=0,pty=0;
+  zw.addEventListener('pointerdown',(e)=>{
+    if(s.scale<=1) return;
+    panOn=true; psx=e.clientX; psy=e.clientY; ptx=s.tx; pty=s.ty;
+    zw.setPointerCapture(e.pointerId);
+    zw.style.cursor='grabbing';
+  });
+  zw.addEventListener('pointermove',(e)=>{
+    if(!panOn) return;
+    s.tx = ptx+(e.clientX-psx);
+    s.ty = pty+(e.clientY-psy);
+    applyZoom(pid);
+  });
+  const endPan=()=>{ panOn=false; zw.style.cursor=s.scale>1?'grab':'default'; };
+  zw.addEventListener('pointerup',endPan);
+  zw.addEventListener('pointercancel',endPan);
+}
+
+// ── DRAG & RESIZE p2 ──
+function initDragResize(pid,dhId,rcId){
+  const el=document.getElementById(pid);
+  const dh=document.getElementById(dhId);
+  const rc=document.getElementById(rcId);
+  const shield=document.getElementById('shield');
+
+  let dx=0,dy=0,dl=0,dt=0;
+  dh.addEventListener('pointerdown',(e)=>{
+    e.preventDefault(); dh.setPointerCapture(e.pointerId);
+    shield.style.display='block';
+    dx=e.clientX;dy=e.clientY;dl=el.offsetLeft;dt=el.offsetTop;
+    dh.addEventListener('pointermove',onDrag);
+  });
+  function onDrag(e){ el.style.left=(dl+e.clientX-dx)+'px'; el.style.top=(dt+e.clientY-dy)+'px'; el.style.right='auto'; el.style.bottom='auto'; }
+  dh.addEventListener('pointerup',()=>{ shield.style.display='none'; dh.removeEventListener('pointermove',onDrag); });
+
+  let rw=0,rx=0;
+  rc.addEventListener('pointerdown',(e)=>{
+    e.preventDefault(); rc.setPointerCapture(e.pointerId);
+    shield.style.display='block'; rw=el.offsetWidth; rx=e.clientX;
+    rc.addEventListener('pointermove',onResize);
+  });
+  function onResize(e){ const w=Math.max(200,Math.min(rw+e.clientX-rx,window.innerWidth*.85)); el.style.width=w+'px'; el.style.height=(w*9/16)+'px'; }
+  rc.addEventListener('pointerup',()=>{ shield.style.display='none'; rc.removeEventListener('pointermove',onResize); });
+}
+
+// ── UTILITIES ──
+function swapUrls(){
+  const u1=document.getElementById('u1'), u2=document.getElementById('u2');
+  [u1.value,u2.value]=[u2.value,u1.value];
+  loadAll(); 
+}
+function clearAll(){
+  PANELS.forEach((p,i)=>{
+    document.getElementById('u'+(i+1)).value='';
+    document.getElementById('rt'+(i+1)).innerHTML='';
+    document.getElementById('zh'+(i+1)).classList.remove('on');
+    if(ST[p].hls){ST[p].hls.destroy();ST[p].hls=null;}
+    ST[p]._vid=null;
+    resetZoom(p);
+    setVolUI(p, p==='p1'?100:0, false);
+  });
+  setLayout('ly-h'); // Ini otomatis akan update URL menjadi bersih juga
+}
+
+// ── KEYBOARD ──
+function bindKeys(){
+  document.addEventListener('keydown',(e)=>{
+    if(e.target.tagName==='INPUT') return;
+    const k=e.key.toLowerCase();
+    if(k==='c') toggleSheet();
+    if(k==='s') swapUrls();
+    if(k==='1') doZoom('p1','in');
+    if(k==='2') doZoom('p1','out');
+    if(k==='3') doZoom('p1','reset');
+    if(k==='4') doZoom('p2','in');
+    if(k==='5') doZoom('p2','out');
+    if(k==='6') doZoom('p2','reset');
+  });
+}
+</script>
+</body>
+</html>
